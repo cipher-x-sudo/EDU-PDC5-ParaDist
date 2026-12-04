@@ -50,3 +50,8 @@ temp/
 # --- IDE (personal caches; team .vscode settings may still be committed) ---
 .idea/
 *.iml
+
+# --- Deploy data (large wordlists — add locally, not in git) ---
+deploy/wordlists/*
+!deploy/wordlists/.gitkeep
+!deploy/wordlists/README.md
