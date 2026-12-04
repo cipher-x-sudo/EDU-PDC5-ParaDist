@@ -1,0 +1,47 @@
+FROM golang:1.22-alpine AS builder
+
+# Support multi-platform builds
+ARG TARGETARCH
+ARG BUILDPLATFORM
+ARG TARGETPLATFORM
+
+WORKDIR /app
+
+RUN apk add --no-cache git build-base
+
+# Use the Go workspace so cross-module imports (e.g. dhc/proto) resolve.
+COPY go.work go.work.sum ./
+COPY master ./master
+COPY proto ./proto
+COPY worker ./worker
+
+# Download dependencies first (this ensures go.sum files are up-to-date)
+# Use GOSUMDB=off to prevent checksum database lookups during build
+WORKDIR /app/master
+RUN go mod download
+
+# Build from master directory; go will automatically use the workspace
+# Set GOSUMDB=off to prevent Go from trying to update go.sum files
+# Map TARGETARCH to Go's GOARCH (amd64, arm64)
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOSUMDB=off go build -o /bin/master .
+
+# Build a minimal healthcheck tool
+RUN echo 'package main; import ("net/http"; "os"); func main() { resp, err := http.Get("http://localhost:8080/health"); if err != nil || resp.StatusCode != 200 { os.Exit(1) } }' > /tmp/healthcheck.go && \
+    CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -o /bin/healthcheck /tmp/healthcheck.go
+
+# Use distroless base image - supports both amd64 and arm64
+FROM gcr.io/distroless/base-debian12:nonroot
+
+WORKDIR /app
+
+COPY --from=builder /bin/master /usr/local/bin/master
+COPY --from=builder /bin/healthcheck /usr/local/bin/healthcheck
+COPY db/schema.sql /app/db/schema.sql
+
+ENV DHC_DB_DSN=postgres://dhc_user:dhc_pass@db:5432/dhc?sslmode=disable
+ENV DHC_GRPC_ADDR=:50051
+ENV DHC_HTTP_ADDR=:8080
+
+EXPOSE 50051 8080
+
+ENTRYPOINT ["/usr/local/bin/master"]

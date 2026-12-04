@@ -1,0 +1,250 @@
+syntax = "proto3";
+
+package control;
+
+/*
+ Go package path for generated gRPC code.
+
+ This should match the module layout used by both
+ master and worker Go binaries.
+*/
+option go_package = "proto/control";
+
+/*
+ ============================================================================
+ ControlService
+ ============================================================================
+ 
+ ControlService defines the gRPC interface used for coordination between
+ the Master node and Worker nodes in the Distributed Hash Cracker (DHC) system.
+
+ Architectural model:
+   - The Master node is authoritative.
+   - All task, chunk, worker, and result state is persisted in PostgreSQL.
+   - Workers are stateless executors that:
+       * register themselves
+       * request chunks of work
+       * perform cracking
+       * report results and heartbeats
+
+ This design ensures:
+   - Strong consistency
+   - Fault tolerance
+   - Safe horizontal scaling of workers
+ ============================================================================
+*/
+service ControlService {
+
+  /*
+   RegisterWorker is invoked once when a worker starts.
+
+   Purpose:
+     - Registers the worker in the system
+     - Allows the master to track liveness and performance
+     - Corresponds to inserting/updating a row in the `workers` table
+
+   This RPC is idempotent.
+  */
+  rpc RegisterWorker (RegisterRequest) returns (RegisterResponse);
+
+  /*
+   RequestChunk is used by a worker to request the next available unit of work.
+
+   Purpose:
+     - Atomically assigns a pending chunk to the requesting worker
+     - Uses database-level locking to prevent duplicate assignments
+     - Corresponds to updating a row in the `chunks` table
+
+   If no work is available, the response will indicate `assigned = false`.
+  */
+  rpc RequestChunk (ChunkRequest) returns (ChunkResponse);
+
+  /*
+   SubmitResult is called when a worker finishes processing a chunk
+   or successfully cracks the target hash.
+
+   Purpose:
+     - Marks the chunk as completed or failed
+     - Updates task-level results if the hash was cracked
+     - Persists final output to the `results` table
+     - Updates progress metadata for fault tolerance
+  */
+  rpc SubmitResult (ResultRequest) returns (ResultResponse);
+
+  /*
+   Heartbeat is sent periodically by workers to report liveness
+   and current performance metrics.
+
+   Purpose:
+     - Updates `last_seen` and `hash_rate` in the `workers` table
+     - Enables detection of dead or slow workers
+     - Used by the scheduler and dashboard for monitoring
+  */
+  rpc Heartbeat (HeartbeatRequest) returns (HeartbeatResponse);
+}
+
+/*
+ ============================================================================
+ WORKER REGISTRATION
+ ============================================================================
+*/
+
+/*
+ RegisterRequest contains the unique identifier of a worker.
+
+ The worker_id must be stable across restarts if possible,
+ allowing the master to correctly associate metrics and state.
+*/
+message RegisterRequest {
+  string worker_id = 1;
+}
+
+/*
+ RegisterResponse indicates whether the worker was successfully registered.
+*/
+message RegisterResponse {
+  bool ok = 1;
+}
+
+/*
+ ============================================================================
+ CHUNK REQUEST / ASSIGNMENT
+ ============================================================================
+*/
+
+/*
+ ChunkRequest is sent by a worker when it is ready to perform work.
+
+ The master uses this request to select and atomically assign
+ the next pending chunk.
+*/
+message ChunkRequest {
+  string worker_id = 1;
+}
+
+/*
+ ChunkResponse contains all parameters required for a worker
+ to execute a cracking chunk.
+
+ If `assigned` is false, no work is currently available.
+*/
+message ChunkResponse {
+
+  // Indicates whether a chunk was successfully assigned
+  bool assigned = 1;
+
+  // Unique identifier of the assigned chunk (UUID)
+  string chunk_id = 2;
+
+  // Identifier of the parent task
+  string task_id = 3;
+
+  /*
+   Search space definition.
+
+   For brute-force mode:
+     - start_index / end_index represent numeric indices
+       into the generated candidate space.
+     - length indicates the password length for this chunk.
+
+   For wordlist mode:
+     - indices typically represent line ranges.
+  */
+  uint64 start_index = 4;
+  uint64 end_index   = 5;
+  int32  length      = 6;
+
+  // Hashing parameters
+  string hash       = 7;
+  string hash_type  = 8;
+
+  // Cracking mode: "brute" or "wordlist"
+  string mode       = 9;
+
+  // Brute-force configuration
+  string charset    = 10;
+  int32  min_length = 11;
+  int32  max_length = 12;
+
+  // Wordlist configuration (path or identifier)
+  string wordlist   = 13;
+}
+
+/*
+ ============================================================================
+ RESULT SUBMISSION
+ ============================================================================
+*/
+
+/*
+ ResultRequest is sent when a worker completes a chunk or
+ successfully finds the plaintext for a task.
+
+ This message directly maps to updates on:
+   - `chunks` table (status, progress)
+   - `results` table (if cracked)
+*/
+message ResultRequest {
+
+  // Worker submitting the result
+  string worker_id = 1;
+
+  // Task and chunk identifiers
+  string task_id  = 2;
+  string chunk_id = 3;
+
+  /*
+   Indicates whether the hash was cracked.
+
+   If found = true:
+     - plaintext must be set
+     - the task will be marked as completed
+  */
+  bool found = 4;
+
+  // Recovered plaintext (valid only if found = true)
+  string plaintext = 5;
+
+  /*
+   Last processed index within the chunk.
+
+   This allows the master to:
+     - track progress
+     - resume work in case of worker failure
+  */
+  uint64 last_progress = 6;
+}
+
+/*
+ ResultResponse confirms successful processing of the result.
+*/
+message ResultResponse {
+  bool ok = 1;
+}
+
+/*
+ ============================================================================
+ HEARTBEAT
+ ============================================================================
+*/
+
+/*
+ HeartbeatRequest is periodically sent by workers.
+
+ It serves as a liveness signal and performance report.
+*/
+message HeartbeatRequest {
+
+  // Worker identifier
+  string worker_id = 1;
+
+  // Current hash rate in hashes per second (H/s)
+  int64 hash_rate = 2;
+}
+
+/*
+ HeartbeatResponse acknowledges receipt of the heartbeat.
+*/
+message HeartbeatResponse {
+  bool ok = 1;
+}

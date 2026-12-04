@@ -1,0 +1,38 @@
+FROM golang:1.22-alpine AS builder
+
+# Support multi-platform builds
+ARG TARGETARCH
+ARG BUILDPLATFORM
+ARG TARGETPLATFORM
+
+WORKDIR /app
+
+RUN apk add --no-cache git build-base
+
+# Use the Go workspace so cross-module imports (e.g. dhc/proto) resolve.
+COPY go.work go.work.sum ./
+COPY master ./master
+COPY proto ./proto
+COPY worker ./worker
+
+# Download dependencies first (this ensures go.sum files are up-to-date)
+# Use GOSUMDB=off to prevent checksum database lookups during build
+WORKDIR /app/worker
+RUN go mod download
+
+# Build from worker directory; go will automatically use the workspace
+# Set GOSUMDB=off to prevent Go from trying to update go.sum files
+# Map TARGETARCH to Go's GOARCH (amd64, arm64)
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOSUMDB=off go build -o /bin/worker .
+
+# Use distroless base image - supports both amd64 and arm64
+FROM gcr.io/distroless/base-debian12:nonroot
+
+WORKDIR /app
+
+COPY --from=builder /bin/worker /usr/local/bin/worker
+
+ENV DHC_CTRL_ADDR=master:50051
+ENV DHC_WORKER_ID=worker-1
+
+ENTRYPOINT ["/usr/local/bin/worker"]

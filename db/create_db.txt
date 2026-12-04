@@ -1,0 +1,7 @@
+psql -U postgres
+
+CREATE DATABASE dhc;
+CREATE USER dhc_user WITH PASSWORD 'dhc_pass';
+GRANT ALL PRIVILEGES ON DATABASE dhc TO dhc_user;
+
+psql -U dhc_user -d dhc -f db/schema.sql

@@ -1,0 +1,114 @@
+FROM node:22-alpine AS build
+
+WORKDIR /app
+
+# Copy package files
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+
+# Install adapter-static for static site generation
+RUN npm install --save-dev @sveltejs/adapter-static
+
+# Copy frontend source
+COPY frontend ./
+
+# Create svelte.config.js with adapter-static for Docker build
+RUN cat > svelte.config.js << 'EOF'
+import adapter from '@sveltejs/adapter-static';
+import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+
+/** @type {import('@sveltejs/kit').Config} */
+const config = {
+	preprocess: vitePreprocess(),
+	kit: {
+		adapter: adapter({
+			fallback: 'index.html'
+		})
+	}
+};
+
+export default config;
+EOF
+
+# Build the application
+RUN npm run build
+
+FROM nginx:alpine
+
+# Copy built static files
+# adapter-static outputs to build/ directory by default
+COPY --from=build /app/build /usr/share/nginx/html
+
+# Create nginx configuration to proxy API requests to master backend
+# Note: upstream must be defined at http level, so we'll use a custom nginx.conf
+RUN cat > /etc/nginx/nginx.conf << 'NGINXMAINEOF'
+user nginx;
+worker_processes auto;
+error_log /var/log/nginx/error.log warn;
+pid /var/run/nginx.pid;
+
+events {
+    worker_connections 1024;
+}
+
+http {
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+
+    log_format main '$remote_addr - $remote_user [$time_local] "$request" '
+                    '$status $body_bytes_sent "$http_referer" '
+                    '"$http_user_agent" "$http_x_forwarded_for"';
+
+    access_log /var/log/nginx/access.log main;
+
+    sendfile on;
+    tcp_nopush on;
+    tcp_nodelay on;
+    keepalive_timeout 65;
+    types_hash_max_size 2048;
+
+    # Allow large file uploads (up to 500MB for wordlists)
+    client_max_body_size 500M;
+
+    # Define upstream for master backend
+    upstream master_backend {
+        server master:8080;
+        keepalive 32;
+    }
+
+    include /etc/nginx/conf.d/*.conf;
+}
+NGINXMAINEOF
+
+# Create server configuration
+RUN cat > /etc/nginx/conf.d/default.conf << 'NGINXEOF'
+server {
+    listen 80;
+    server_name _;
+    root /usr/share/nginx/html;
+    index index.html;
+
+    # Proxy API requests to master backend (only /api/* routes)
+    location ^~ /api/ {
+        proxy_pass http://master_backend/;  # trailing slash is important
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 5s;
+        proxy_send_timeout 5m;  # Increased for large file uploads
+        proxy_read_timeout 5m;  # Increased for large file uploads
+        # Allow large file uploads for wordlist uploads
+        client_max_body_size 500M;
+    }
+
+    # Serve SPA - fallback to index.html for client-side routing
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}
+NGINXEOF
+
+EXPOSE 80
+
+CMD ["nginx", "-g", "daemon off;"]

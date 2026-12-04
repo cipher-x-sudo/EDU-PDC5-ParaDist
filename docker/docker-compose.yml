@@ -1,0 +1,73 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: dhc
+      POSTGRES_USER: dhc_user
+      POSTGRES_PASSWORD: dhc_pass
+    ports:
+      - "5432:5432"
+    volumes:
+      - dhc-db-data:/var/lib/postgresql/data
+      # Automatically initialize schema on first database creation
+      - ../db/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dhc_user -d dhc"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  master:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.master
+      args:
+        TARGETARCH: ${TARGETARCH:-amd64}
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DHC_DB_DSN: postgres://dhc_user:dhc_pass@db:5432/dhc?sslmode=disable
+      DHC_GRPC_ADDR: ":50051"
+      DHC_HTTP_ADDR: ":8080"
+      DHC_WORDLIST_DIR: /app/wordlists
+    ports:
+      - "8080:8080"
+      - "50051:50051"
+    volumes:
+      - ../deploy/wordlists:/app/wordlists
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  worker:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.worker
+      args:
+        TARGETARCH: ${TARGETARCH:-amd64}
+    depends_on:
+      - master
+    environment:
+      DHC_CTRL_ADDR: master:50051
+      DHC_WORKER_ID: worker-1
+    volumes:
+      - ../deploy/wordlists:/app/wordlists:ro
+
+  frontend:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.frontend
+    depends_on:
+      master:
+        condition: service_healthy
+    ports:
+      - "3000:80"
+
+volumes:
+  dhc-db-data:
+
+
