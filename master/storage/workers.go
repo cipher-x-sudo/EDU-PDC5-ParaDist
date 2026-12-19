@@ -52,7 +52,7 @@ func (s *Store) UpdateHeartbeat(id string, hashRate int64) error {
 //   - error: database error if query fails
 func GetAllWorkers(db *sql.DB) ([]*Worker, error) {
 	rows, err := db.Query(`
-		SELECT id, last_seen, hash_rate
+		SELECT id, last_seen, COALESCE(hash_rate, 0)
 		FROM workers
 		ORDER BY last_seen DESC
 	`)

@@ -24,13 +24,14 @@ import (
 //
 // Configuration is provided via environment variables:
 //   - DHC_CTRL_ADDR: master gRPC endpoint (default: "localhost:50051")
-//   - DHC_WORKER_ID: unique worker identifier (default: "worker-1")
+//   - DHC_WORKER_ID: unique worker identifier (default: container hostname)
 //
 // The worker gracefully shuts down on SIGINT or SIGTERM signals.
 func main() {
 	// Load configuration from environment variables
 	ctrlAddr := getenv("DHC_CTRL_ADDR", "localhost:50051")
-	workerID := getenv("DHC_WORKER_ID", "worker-1")
+	hostname, _ := os.Hostname()
+	workerID := getenv("DHC_WORKER_ID", hostname)
 
 	// Connect to master control plane with connection timeout
 	// This ensures the worker fails fast if the master is unreachable

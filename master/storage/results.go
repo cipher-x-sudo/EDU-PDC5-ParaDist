@@ -22,6 +22,7 @@ func (s *Store) SaveResult(taskID, plaintext string, found bool) error {
 		VALUES ($1,$2,$3)
 		ON CONFLICT (task_id)
 		DO UPDATE SET plaintext=$2, found=$3, cracked_at=now()
+		WHERE NOT results.found
 	`, taskID, plaintext, found)
 	return err
 }

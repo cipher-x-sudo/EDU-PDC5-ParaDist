@@ -33,6 +33,5 @@ WORKDIR /app
 COPY --from=builder /bin/worker /usr/local/bin/worker
 
 ENV DHC_CTRL_ADDR=master:50051
-ENV DHC_WORKER_ID=worker-1
 
 ENTRYPOINT ["/usr/local/bin/worker"]
