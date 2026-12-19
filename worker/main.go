@@ -25,6 +25,7 @@ import (
 // Configuration is provided via environment variables:
 //   - DHC_CTRL_ADDR: master gRPC endpoint (default: "localhost:50051")
 //   - DHC_WORKER_ID: unique worker identifier (default: container hostname)
+//   - DHC_GPU: set to "1" to crack chunks with hashcat on the GPU (falls back to CPU on error)
 //
 // The worker gracefully shuts down on SIGINT or SIGTERM signals.
 func main() {
@@ -32,6 +33,7 @@ func main() {
 	ctrlAddr := getenv("DHC_CTRL_ADDR", "localhost:50051")
 	hostname, _ := os.Hostname()
 	workerID := getenv("DHC_WORKER_ID", hostname)
+	useGPU := os.Getenv("DHC_GPU") == "1"
 
 	// Connect to master control plane with connection timeout
 	// This ensures the worker fails fast if the master is unreachable
@@ -80,7 +82,19 @@ func main() {
 
 		// Execute the assigned chunk and measure performance
 		startTime := time.Now()
-		found, plaintext, tested := engine.Execute(resp)
+		var found bool
+		var plaintext string
+		var tested uint64
+		if useGPU && resp.Mode == "wordlist" {
+			var gpuErr error
+			found, plaintext, tested, gpuErr = engine.ExecuteGPU(resp)
+			if gpuErr != nil {
+				log.Printf("GPU engine failed, falling back to CPU: %v", gpuErr)
+				found, plaintext, tested = engine.Execute(resp)
+			}
+		} else {
+			found, plaintext, tested = engine.Execute(resp)
+		}
 		elapsed := time.Since(startTime)
 
 		// Calculate and send hash rate to master

@@ -23,7 +23,7 @@ import (
 //   Each chunk processes this many lines from the wordlist file.
 const (
 	BruteChunkSize    = 100_000
-	WordlistChunkSize = 50_000
+	WordlistChunkSize = 500_000
 )
 
 // GenerateBruteForceChunks splits a brute-force task into fixed-size chunks

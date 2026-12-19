@@ -1,0 +1,37 @@
+FROM golang:1.22-alpine AS gobuilder
+
+ARG TARGETARCH
+
+WORKDIR /app
+
+COPY go.work go.work.sum ./
+COPY master ./master
+COPY proto ./proto
+COPY worker ./worker
+
+WORKDIR /app/worker
+RUN go mod download
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOSUMDB=off go build -o /bin/worker .
+
+FROM ubuntu:22.04 AS hcbuilder
+
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    build-essential ca-certificates git && rm -rf /var/lib/apt/lists/*
+
+RUN git clone --depth 1 --branch v6.2.6 https://github.com/hashcat/hashcat.git /hashcat
+RUN make -C /hashcat -j"$(nproc)" && make -C /hashcat install DESTDIR=/out
+
+FROM nvidia/cuda:12.4.1-base-ubuntu22.04
+
+# CUDA backend for hashcat compiles kernels with NVRTC at runtime
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    cuda-nvrtc-12-4 && rm -rf /var/lib/apt/lists/* \
+    && ln -sf libnvrtc.so.12 /usr/local/cuda/lib64/libnvrtc.so && ldconfig
+
+COPY --from=hcbuilder /out/usr/local /usr/local
+COPY --from=gobuilder /bin/worker /usr/local/bin/worker
+
+ENV DHC_CTRL_ADDR=master:50051
+ENV DHC_GPU=1
+
+ENTRYPOINT ["/usr/local/bin/worker"]

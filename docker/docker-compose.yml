@@ -54,9 +54,30 @@ services:
     environment:
       DHC_CTRL_ADDR: master:50051
     deploy:
-      replicas: 7
+      replicas: 4
     volumes:
       - ../deploy/wordlists:/app/wordlists:ro
+
+  worker-gpu:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.worker-gpu
+      args:
+        TARGETARCH: ${TARGETARCH:-amd64}
+    depends_on:
+      - master
+    environment:
+      DHC_CTRL_ADDR: master:50051
+      DHC_GPU: "1"
+    volumes:
+      - ../deploy/wordlists:/app/wordlists:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
 
   frontend:
     build:
